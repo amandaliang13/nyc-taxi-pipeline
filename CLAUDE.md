@@ -9,7 +9,7 @@ Never commit or push without explicit approval, even when the work feels done.
 ## Project status
 
 **Built: ingestion, dbt staging and dbt marts. Not built yet: the presentation mart and DAG 2.** The project layout and architecture decisions are final (see `architecture.md`). Built:
-- Ingestion layer (`ingestion/`, DAG 1 tasks, `sql/` DDL). `tests/test_idempotency.py` covers rerun, out-of-order backfill, rollback, schema drift and stable `source_row_number`, for the ingestion layer only. `tests/test_fact_trips_idempotency.py` (marker `dbt`) covers the `fact_trips` half: out-of-order backfill, a month reload, `loaded_at` moving back, and `fact_rebuild_from`. The rest of the Phase 6 suite isn't built yet.
+- Ingestion layer (`ingestion/`, DAG 1 tasks, `sql/` DDL). `tests/test_idempotency.py` covers rerun, out-of-order backfill, rollback, schema drift and stable `source_row_number`, for the ingestion layer only. `tests/test_fact_trips_idempotency.py` (marker `dbt`) covers the `fact_trips` half: out-of-order backfill, a month reload, `loaded_at` moving back, and `fact_rebuild_from`. It also has a negative test (the DQ and reconciliation tests fail on a stale fact) and the CRZ seed runbook drill, which runs on a copy of the dbt project. The Phase 6 docs step isn't done yet.
 - `scripts/backfill.sh` and DAG 1's side of the trigger: `load_raw_postgres` declares `outlets=[RAW_TRIPS_LOADED]` (`dags/assets.py`).
 - dbt foundation: schema routing, seeds, `dbt_utils`, and the staging models (`stg_trips` with per-rule DQ flags + `is_valid_trip`).
 - dbt marts: `fact_trips` (incremental by `source_month`), `dim_zones` (SCD2 on Congestion Relief Zone (CRZ) membership), `dim_date`, `dim_payment_type`, `dim_vendor` and `dim_rate_code`.

@@ -10,6 +10,7 @@ run_dbt runs dbt in-process against that database through the committed profile'
 
 import io
 import os
+import shutil
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -112,9 +113,11 @@ def engine(_test_db_engine):
 def run_dbt(engine, tmp_path, monkeypatch):
     """Run dbt against the throwaway database, with every dbt schema dropped first.
 
-    Returns ``run(*args)`` -> ``dbtRunnerResult``, e.g. ``run("run", "--select", "x")``.
-    The caller asserts on ``success``. Each call uses the committed profile's ``test``
-    target, this test's own target/log paths, and excludes the unbuilt presentation mart.
+    Returns ``run(*args, project_dir=DBT_PROJECT_DIR)`` -> ``dbtRunnerResult``, e.g.
+    ``run("run", "--select", "x")``. The caller asserts on ``success``. Each call uses
+    the committed profile's ``test`` target, this test's own target/log paths, and
+    excludes the unbuilt presentation mart. Pass ``project_dir`` to run a copy of the
+    project (see ``dbt_project_copy``).
     """
     if not (DBT_PROJECT_DIR / "dbt_packages").is_dir():
         pytest.skip("dbt_packages/ missing: run `uv run dbt deps`")
@@ -125,7 +128,6 @@ def run_dbt(engine, tmp_path, monkeypatch):
 
     runner = dbtRunner()
     common = [
-        "--project-dir", str(DBT_PROJECT_DIR),
         "--profiles-dir", str(DBT_PROJECT_DIR),
         "--target", "test",
         "--target-path", str(tmp_path / "dbt_target"),
@@ -133,10 +135,27 @@ def run_dbt(engine, tmp_path, monkeypatch):
         "--exclude", DBT_ALWAYS_EXCLUDE,
     ]  # fmt: skip
 
-    def _run(*args: str) -> dbtRunnerResult:
-        return runner.invoke([*args, *common])
+    def _run(*args: str, project_dir: Path = DBT_PROJECT_DIR) -> dbtRunnerResult:
+        return runner.invoke([*args, "--project-dir", str(project_dir), *common])
 
     return _run
+
+
+@pytest.fixture
+def dbt_project_copy(tmp_path) -> Path:
+    """A copy of the dbt project in tmp_path, for tests that edit project files.
+
+    target/ and logs/ are left out, and dbt_packages/ is a symlink to the repo's.
+    Pass it to ``run_dbt(..., project_dir=...)``. The repo's files stay untouched.
+    """
+    copy = tmp_path / "nyc_taxi"
+    shutil.copytree(
+        DBT_PROJECT_DIR,
+        copy,
+        ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"),
+    )
+    (copy / "dbt_packages").symlink_to(DBT_PROJECT_DIR / "dbt_packages")
+    return copy
 
 
 @pytest.fixture
