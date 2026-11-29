@@ -27,10 +27,13 @@ uv run dbt build --exclude mart_zone_hourly_demand
 
 ```bash
 docker compose up -d warehouse-db
-uv run pytest -rs
+uv run pytest -rs              # everything
+uv run pytest -m "not dbt"     # ingestion tests only
+uv run dbt deps                # once per checkout, before the dbt tests
+uv run pytest -m dbt           # fact_trips tests (run dbt in-process)
 ```
 
-The tests use a throwaway Postgres database and mocked S3. If Postgres isn't reachable, they skip instead of failing. Check the `-rs` output.
+The tests use a throwaway Postgres database and mocked S3. If Postgres isn't reachable, they skip instead of failing. The `dbt` tests also skip until you run `uv run dbt deps`. Check the `-rs` output.
 
 ## Runbook
 

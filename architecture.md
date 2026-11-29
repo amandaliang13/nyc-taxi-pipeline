@@ -73,7 +73,8 @@ TLC monthly source (Parquet, official TLC site)
   → dbt marts models → `marts` schema
       — fact_trips (incremental), dim_zones (SCD2), dim_payment_type, dim_vendor, dim_rate_code, dim_date
   → dbt tests
-      — schema tests (not_null, unique, relationships) + custom singular tests for the DQ rules above
+      — schema tests (not_null, unique, relationships) + unit tests for each DQ rule on stg_trips (mocked rows, both sides of each boundary)
+        + one singular test that re-derives every rule on fact_trips in a single scan (catches months built under an older rule)
   → presentation-layer aggregate mart
       — mart_zone_hourly_demand or similar, answers a real stakeholder question
 ```
@@ -207,6 +208,7 @@ nyc-taxi-pipeline/
 │       │   │   ├── stg_payment_types.sql
 │       │   │   ├── stg_vendors.sql
 │       │   │   ├── stg_rate_codes.sql
+│       │   │   ├── stg_trips_unit_tests.yml  # dbt unit tests: one per DQ rule, mocked inputs
 │       │   │   └── schema.yml           # source defs (raw, control) + docs
 │       │   ├── marts/
 │       │   │   ├── fact_trips.sql       # incremental, whole-month delete+insert by source_month
@@ -219,13 +221,13 @@ nyc-taxi-pipeline/
 │       │   └── presentation/
 │       │       └── mart_zone_hourly_demand.sql
 │       ├── tests/
-│       │   └── singular/                # zone-version coverage test; custom DQ rule tests come in Phase 6
+│       │   └── singular/                # 5 data tests: zone versions, DQ flags vs rules, drift, manifest (index: README.md)
 │       └── macros/
 │           └── generate_schema_name.sql # use +schema verbatim (staging, not public_staging)
 │
 ├── tests/
 │   ├── conftest.py                      # throwaway test DB, moto S3, synthetic TLC Parquet, run_dbt
-│   ├── test_idempotency.py              # pytest: rerun + out-of-order backfill don't corrupt state (ingestion layer)
+│   ├── test_idempotency.py              # pytest, ingestion layer: rerun, out-of-order backfill, rollback, schema drift, stable source_row_number
 │   └── test_fact_trips_idempotency.py   # pytest + dbt: fact_trips rebuilds only the months that changed
 │
 └── scripts/
@@ -250,6 +252,6 @@ Notes on this layout:
 - [x] Exact DQ thresholds — set in `stg_trips`, documented in §3.
 - [x] Does `dim_zones` SCD2 have enough real historical change events in TLC's lookup table to be a meaningful demo? **No.** The lookup is one undated file overwritten in place (only rows 264/265 and the `service_zone` column ever changed, with no effective dates). SCD2 tracks Congestion Relief Zone membership instead: MTA's official CBD taxi-zone list, effective 2025-01-05. No synthetic augmentation is needed.
 - [ ] Presentation mart — pick the specific stakeholder question.
-- [ ] Verify that TLC populated `cbd_congestion_fee` consistently through all of 2025 (congestion pricing had litigation and delay risk), rather than leaving a mid-year gap. Do this before treating it as a clean schema-drift example.
+- [ ] Verify that TLC populated `cbd_congestion_fee` consistently through all of 2025 (congestion pricing had litigation and delay risk), rather than leaving a mid-year gap. Do this before treating it as a clean schema-drift example. `tests/singular/assert_schema_drift_boundaries.sql` fails on any all-NULL month from 2025-01 on, so it runs this check. Close this item only after 2025 is loaded and that test passes.
 - [ ] Verify that TLC published the full set of 2025 monthly files. TLC runs on a ~2-month lag. Do this before finalizing the load.
 - [ ] Verify that the pinned `apache-airflow-providers-amazon` and `apache-airflow-providers-postgres` versions are Airflow-3.x-compatible, before anyone writes the custom operator. Most providers caught up long ago. But pin and verify the version. Do not assume it is compatible.
