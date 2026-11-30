@@ -16,16 +16,24 @@ It differs from the standard "taxi pipeline" portfolio project in four ways:
  
 **Source:** NYC TLC yellow taxi trip records (official TLC source), published monthly as Parquet.
  
-**Years included:** 2023, 2024, 2025 (full years, contiguous). The loaded months hold 3–4M trips each (2023-03: 3.40M, 2026-05: 4.09M), so the three years are roughly 110–150M trips.
- 
-**Why contiguous 2023–2025, not a COVID-excluding split:**
-- Delivers genuine, recent schema drift for free. TLC added a `cbd_congestion_fee` column starting with 2025 data, tied to NYC's congestion pricing toll that took effect January 5, 2025.
-- Note: TLC publishes with a ~2-month lag, so full-year 2025 data should be complete. Verify that TLC published the final month or months before you finalize the load.
+**Years included:** 2024, 2025 and 2026, contiguous. TLC publishes with a ~2-month lag: on 2026-11-22 the latest published month was 2026-09. Load the rest of 2026 as TLC publishes it. The range covers both schema-drift boundaries: `cbd_congestion_fee` from 2025-01 and `request_source` from 2026-06.
 
-**Why not smaller / why not larger:**
-- Floor: below ~5M rows, Postgres query planner doesn't meaningfully punish a missing index — the EXPLAIN ANALYZE / query optimization work has no teeth.
-- Ceiling: full 2009–2024 archive (~2B+ trips) is unnecessary for local Postgres iteration speed and isn't what this project is trying to prove. Partitioning strategy is *designed* as if scaling to full history, but not physically loaded.
-- At roughly 110–150M rows, the full range needs tens of GB in local Postgres. `raw.trips` alone took about 1.3 GB for 7.5M rows. It is large enough that a bad query plan becomes visible and demonstrable. For fast dbt and Airflow iteration, develop against a few loaded months. A full `fact_trips` refresh of two months took about 1.5 minutes.
+**Volume** (exact row counts from the TLC Parquet file footers, checked 2026-11-22):
+
+| Year | Trips | Per month |
+|---|---|---|
+| 2024 | 41.2M | 2.96–3.83M |
+| 2025 | 48.7M | 3.48–4.59M |
+| 2026, Jan–Sep | 33.6M | 3.34–4.09M |
+| **Published total** | **123.5M** | |
+
+The 33 published files total 2.1 GB of Parquet. If Oct–Dec 2026 match Oct–Dec 2025, the full range is about 136M trips.
+
+**Storage** (measured on 7.5M loaded rows, indexes included):
+- `raw.trips` takes about 340 bytes per row and `fact_trips` about 370 (`stg_trips` is a view).
+- The 123.5M published trips need about 87 GB for these two tables; the full range needs about 96 GB.
+- `dbt run --full-refresh` of `fact_trips` briefly holds the old and new table side by side.
+- Recommended Docker VM disk: 160 GB. That covers the full range (about 96 GB), a second `fact_trips` copy during a full refresh (about 50 GB), and images plus headroom.
 
 ## 3. Data model
  
@@ -40,7 +48,7 @@ It differs from the standard "taxi pipeline" portfolio project in four ways:
 | `dim_payment_type` | Dimension, static | small lookup, cash/card/no-charge/etc |
 | `dim_vendor` | Dimension, static | trivial but included for completeness |
 | `dim_rate_code` | Dimension, static | TLC RatecodeID values (data dictionary, March 2025) |
-| `dim_date` | Dimension, standard | date, day-of-week, month, year, is_holiday — standard practice, cheap to build. Spine 2022-12-31 → 2030 from vars |
+| `dim_date` | Dimension, standard | date, day-of-week, month, year, is_holiday — standard practice, cheap to build. Spine 2023-12-31 → 2030 from vars |
  
 **Bad-data handling decision:** staging **flags** invalid or anomalous trips and does not delete them. Each rule below sets one boolean flag, and `is_valid_trip` combines them. Rationale: deleting at ingest destroys the ability to audit which rows the pipeline excluded and why. Downstream marts filter on the flag instead.
 
@@ -49,8 +57,8 @@ It differs from the standard "taxi pipeline" portfolio project in four ways:
 - trip_distance = 0 AND fare_amount > minimum flag-drop fare → invalid (dbt var `min_flag_drop_fare`, default 3.00)
 - dropoff_datetime <= pickup_datetime → invalid
 - trip duration > 24h → invalid
-- pickup or dropoff `location_id` not in the zone lookup, or = 264 (the lookup's "Unknown" placeholder) → invalid. Coordinate-based bounding-box checks are N/A for this scope — 2023+ TLC data uses `location_id` (zone-based), not lat/long.
-- pickup date outside the file's `source_month`, with a one-day tolerance either side for trips crossing a month boundary → invalid. TLC files carry stray rows, some years off (2001 and 2008 pickups in the 2023-03 and 2026-05 files). This is a DQ problem in its own right. The `dim_date` FK test filters on the flag as a consequence, not the other way round.
+- pickup or dropoff `location_id` not in the zone lookup, or = 264 (the lookup's "Unknown" placeholder) → invalid. Coordinate-based bounding-box checks are N/A for this scope — TLC data in this range uses `location_id` (zone-based), not lat/long.
+- pickup date outside the file's `source_month`, with a one-day tolerance either side for trips crossing a month boundary → invalid. TLC files carry stray rows, some years off (a 2008 and a 2009 pickup in the 2026-05 file). This is a DQ problem in its own right. The `dim_date` FK test filters on the flag as a consequence, not the other way round.
 - `is_outside_nyc` (zone 265, "Outside of NYC") is informational and not part of `is_valid_trip`: trips to Newark or Westchester are real trips.
 ## 4. Pipeline architecture
  
@@ -65,7 +73,8 @@ TLC monthly source (Parquet, official TLC site)
   → dbt marts models → `marts` schema
       — fact_trips (incremental), dim_zones (SCD2), dim_payment_type, dim_vendor, dim_rate_code, dim_date
   → dbt tests
-      — schema tests (not_null, unique, relationships) + custom singular tests for the DQ rules above
+      — schema tests (not_null, unique, relationships) + unit tests for each DQ rule on stg_trips (mocked rows, both sides of each boundary)
+        + one singular test that re-derives every rule on fact_trips in a single scan (catches months built under an older rule)
   → presentation-layer aggregate mart
       — mart_zone_hourly_demand or similar, answers a real stakeholder question
 ```
@@ -110,6 +119,8 @@ Files:
 - **`Dockerfile`** — base `apache/airflow:slim-3.3.1-python3.14`. It installs the `celery,redis,postgres,amazon,fab` extras against `constraints-3.14.txt`.
 - **`.dockerignore`** — excludes `.venv/`, `data/`, `.git/`, etc. Without this the build context includes the host venv and any downloaded Parquet, which is most of the size difference.
 - **`compose.yaml`** — `x-airflow-common` builds from `./Dockerfile` as `image: nyc-taxi-airflow:3.3.1` rather than pulling the stock image.
+  - It loads `.env` into the Airflow containers (`env_file`), then overrides the host-side values: `POSTGRES_HOST`/`POSTGRES_PORT` become `warehouse-db:5432`.
+  - `DBT_PROJECT_DIR` and `DBT_PROFILES_DIR` are relative host paths (`dbt/nyc_taxi`), which mean something else in a container. Nothing in the containers runs dbt yet. When DAG 2 does, `compose.yaml` must override both with the mounted project path.
 - Both Postgres services (Airflow metadata DB, taxi warehouse) on `postgres:18`.
 Two version notes worth tracking rather than assuming:
  
@@ -118,10 +129,10 @@ Two version notes worth tracking rather than assuming:
 ### S3 key convention
  
 ```
-s3://nyc-taxi-datapipeline/raw/yellow/year=2023/month=01/yellow_tripdata_2023-01.parquet
+s3://nyc-taxi-datapipeline/raw/yellow/year=2024/month=01/yellow_tripdata_2024-01.parquet
 ```
  
-Hive-style `key=value` partitioning, zero-padded month. We chose it over the plain `/2023/01/` form because Glue crawlers and Athena auto-detect it as partitions.
+Hive-style `key=value` partitioning, zero-padded month. We chose it over the plain `/2024/01/` form because Glue crawlers and Athena auto-detect it as partitions.
 ### DAG split
  
 Two DAGs, not one:
@@ -177,16 +188,16 @@ nyc-taxi-pipeline/
 │
 ├── dbt/
 │   └── nyc_taxi/
-│       ├── dbt_project.yml
+│       ├── dbt_project.yml              # found via DBT_PROJECT_DIR in .env
 │       ├── packages.yml                 # dbt_utils
-│       ├── profiles.yml.example
+│       ├── profiles.yml                 # reads POSTGRES_* env vars; found via DBT_PROFILES_DIR in .env
 │       ├── seeds/
 │       │   ├── taxi_zone_lookup.csv     # TLC zone lookup, Type 1 attributes of dim_zones
 │       │   ├── congestion_relief_zone.csv  # MTA CBD taxi zones + effective_from, the Type 2 events
 │       │   ├── payment_types.csv
 │       │   ├── vendors.csv
 │       │   ├── rate_codes.csv
-│       │   ├── us_holidays.csv          # 2023–2030 federal holidays (scripts/generate_us_holidays.py)
+│       │   ├── us_holidays.csv          # 2024–2030 federal holidays (scripts/generate_us_holidays.py)
 │       │   └── schema.yml               # seed provenance + key tests
 │       ├── snapshots/
 │       │   └── taxi_zone_lookup_snapshot.sql  # audit trail of the committed lookup seed; nothing joins to it
@@ -197,6 +208,7 @@ nyc-taxi-pipeline/
 │       │   │   ├── stg_payment_types.sql
 │       │   │   ├── stg_vendors.sql
 │       │   │   ├── stg_rate_codes.sql
+│       │   │   ├── stg_trips_unit_tests.yml  # dbt unit tests: one per DQ rule, mocked inputs
 │       │   │   └── schema.yml           # source defs (raw, control) + docs
 │       │   ├── marts/
 │       │   │   ├── fact_trips.sql       # incremental, whole-month delete+insert by source_month
@@ -209,13 +221,14 @@ nyc-taxi-pipeline/
 │       │   └── presentation/
 │       │       └── mart_zone_hourly_demand.sql
 │       ├── tests/
-│       │   └── singular/                # zone-version coverage test; custom DQ rule tests come in Phase 6
+│       │   └── singular/                # 5 data tests: zone versions, DQ flags vs rules, drift, manifest (index: README.md)
 │       └── macros/
 │           └── generate_schema_name.sql # use +schema verbatim (staging, not public_staging)
 │
 ├── tests/
-│   ├── conftest.py                      # throwaway test DB, moto S3, synthetic TLC Parquet
-│   └── test_idempotency.py              # pytest: rerun + out-of-order backfill don't corrupt state (ingestion layer)
+│   ├── conftest.py                      # throwaway test DB, moto S3, synthetic TLC Parquet, run_dbt
+│   ├── test_idempotency.py              # pytest, ingestion layer: rerun, out-of-order backfill, rollback, schema drift, stable source_row_number
+│   └── test_fact_trips_idempotency.py   # pytest + dbt: fact_trips rebuilds only the months that changed
 │
 └── scripts/
     └── backfill.sh                      # backfill.sh START END (YYYY-MM): one DAG 1 trigger per month
@@ -229,7 +242,7 @@ Notes on this layout:
   - We considered replaying history into a snapshot and rejected it. The snapshot breaks for good if the first run happens in the wrong order.
   - The event table is deterministic and safe to full-refresh.
   - The snapshot that remains (`taxi_zone_lookup_snapshot`) records changes to the *committed* lookup seed only. It captures a TLC revision only if someone re-downloads and commits the file.
-- `tests/test_idempotency.py` is a deliberate, separate test target from dbt tests. dbt tests validate data correctness. This file validates pipeline *behavior* (rerun safety, backfill ordering). That is a different claim, and it should be demonstrated, not just asserted in the README.
+- `tests/test_idempotency.py` and `tests/test_fact_trips_idempotency.py` are a deliberate, separate test target from dbt tests. dbt tests validate data correctness. These files validate pipeline *behavior* (rerun safety, backfill ordering), for the ingestion layer and for `fact_trips` respectively. That is a different claim, and it should be demonstrated, not just asserted in the README. The `fact_trips` file runs dbt, but it is still a behavior test, not a dbt test.
 
 **Deltas from the original plan, and why:**
 - **`extract.py` absorbed `load_raw_s3.py`.** The original plan split "pull from TLC" and "write to S3" into two files. We built it as one streaming call instead (`requests.get(..., stream=True)` piped straight into `s3.upload_fileobj`). The ~500MB monthly file is never buffered in memory or written to local disk between the two steps. We moved URL and S3-key addressing into a separate `tlc.py`. Both `extract.py` and `load_raw.py` depend on it. That is the independent-testability seam now, instead of the extract/S3-write split.
@@ -239,6 +252,6 @@ Notes on this layout:
 - [x] Exact DQ thresholds — set in `stg_trips`, documented in §3.
 - [x] Does `dim_zones` SCD2 have enough real historical change events in TLC's lookup table to be a meaningful demo? **No.** The lookup is one undated file overwritten in place (only rows 264/265 and the `service_zone` column ever changed, with no effective dates). SCD2 tracks Congestion Relief Zone membership instead: MTA's official CBD taxi-zone list, effective 2025-01-05. No synthetic augmentation is needed.
 - [ ] Presentation mart — pick the specific stakeholder question.
-- [ ] Verify that TLC populated `cbd_congestion_fee` consistently through all of 2025 (congestion pricing had litigation and delay risk), rather than leaving a mid-year gap. Do this before treating it as a clean schema-drift example.
+- [ ] Verify that TLC populated `cbd_congestion_fee` consistently through all of 2025 (congestion pricing had litigation and delay risk), rather than leaving a mid-year gap. Do this before treating it as a clean schema-drift example. `tests/singular/assert_schema_drift_boundaries.sql` fails on any all-NULL month from 2025-01 on, so it runs this check. Close this item only after 2025 is loaded and that test passes.
 - [ ] Verify that TLC published the full set of 2025 monthly files. TLC runs on a ~2-month lag. Do this before finalizing the load.
 - [ ] Verify that the pinned `apache-airflow-providers-amazon` and `apache-airflow-providers-postgres` versions are Airflow-3.x-compatible, before anyone writes the custom operator. Most providers caught up long ago. But pin and verify the version. Do not assume it is compatible.

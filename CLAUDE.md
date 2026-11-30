@@ -9,12 +9,12 @@ Never commit or push without explicit approval, even when the work feels done.
 ## Project status
 
 **Built: ingestion, dbt staging and dbt marts. Not built yet: the presentation mart and DAG 2.** The project layout and architecture decisions are final (see `architecture.md`). Built:
-- Ingestion layer (`ingestion/`, DAG 1 tasks, `sql/` DDL). `tests/test_idempotency.py` covers rerun, out-of-order backfill, rollback, schema drift and stable `source_row_number`. These tests cover the ingestion layer only. The dbt/`fact_trips` half comes in Phase 6.
+- Ingestion layer (`ingestion/`, DAG 1 tasks, `sql/` DDL). `tests/test_idempotency.py` covers rerun, out-of-order backfill, rollback, schema drift and stable `source_row_number`, for the ingestion layer only. `tests/test_fact_trips_idempotency.py` (marker `dbt`) covers the `fact_trips` half: out-of-order backfill, a month reload, `loaded_at` moving back, and `fact_rebuild_from`. It also has a negative test (the DQ and reconciliation tests fail on a stale fact) and the CRZ seed runbook drill, which runs on a copy of the dbt project.
 - `scripts/backfill.sh` and DAG 1's side of the trigger: `load_raw_postgres` declares `outlets=[RAW_TRIPS_LOADED]` (`dags/assets.py`).
 - dbt foundation: schema routing, seeds, `dbt_utils`, and the staging models (`stg_trips` with per-rule DQ flags + `is_valid_trip`).
 - dbt marts: `fact_trips` (incremental by `source_month`), `dim_zones` (SCD2 on Congestion Relief Zone (CRZ) membership), `dim_date`, `dim_payment_type`, `dim_vendor` and `dim_rate_code`.
 - The `taxi_zone_lookup_snapshot` audit trail.
-- The dbt tests that the design depends on. The full test suite comes in Phase 6.
+- The dbt tests: schema tests, one unit test per DQ rule (`models/staging/stg_trips_unit_tests.yml`), and the singular tests in `tests/singular/` (see its `README.md`).
 
 Not implemented yet (stubs only):
 - `dags/taxi_transform_and_test_dag.py` — empty stub, so nothing consumes the asset yet (`schedule=[RAW_TRIPS_LOADED]` comes with it)
@@ -33,11 +33,13 @@ uv run pytest tests/test_idempotency.py    # run one test file
 uv run pytest tests/test_idempotency.py::test_name -v   # run a single test
 uv run pytest --cov                        # with coverage (pytest-cov installed)
 uv run pytest -rs                          # show skip reasons
+uv run pytest -m dbt                       # only the dbt tests (need `uv run dbt deps` first)
+uv run pytest -m "not dbt"                 # everything except the dbt tests (no dbt deps needed)
 uv run ruff check .                        # lint
 uv run ruff format .                       # format
 ```
 
-`tests/test_idempotency.py` needs the warehouse Postgres to run (`docker compose up -d warehouse-db`). The tests create and drop a throwaway `nyc_taxi_test_*` database, so they never touch the real warehouse. `moto` mocks S3. If Postgres isn't reachable, the tests **skip** instead of failing. Check the `-rs` output before you trust a green run.
+`tests/test_idempotency.py` and `tests/test_fact_trips_idempotency.py` need the warehouse Postgres to run (`docker compose up -d warehouse-db`). The tests create and drop a throwaway `nyc_taxi_test_*` database, so they never touch the real warehouse. `moto` mocks S3. If Postgres isn't reachable, the tests **skip** instead of failing. The `fact_trips` tests (whole file marked `dbt`) also skip when `dbt/nyc_taxi/dbt_packages/` is missing (run `uv run dbt deps`). Check the `-rs` output before you trust a green run. They run dbt in-process through the committed profile's `test` target. Its `dbname` comes from `DBT_TEST_DBNAME`, which the `run_dbt` fixture sets and which has no default, so dbt can't fall back to the real warehouse. Never put `DBT_TEST_DBNAME` in `.env`.
 
 Local stack (Airflow 3.x + two Postgres instances + Redis, via `compose.yaml`):
 
@@ -53,23 +55,27 @@ Airflow UI: `localhost:8080`.
 
 `compose.yaml` publishes warehouse Postgres to the host at `localhost:5432` (`${POSTGRES_PORT:-5432}`), so host-native dbt can connect to it directly. `.env` holds the host-side values `POSTGRES_HOST=localhost` and `POSTGRES_PORT`. Inside the Airflow containers, `compose.yaml` overrides them to `warehouse-db` and `5432`. So the same variable names work on both sides. The Airflow metadata DB lives in a separate, unpublished Postgres instance, as its own database (`airflow-metadata-db`). Never treat it as a schema under the warehouse.
 
-dbt runs from the repo root, against the host-published warehouse Postgres. dbt is a project dependency, so `uv run` installs it into `.venv`. dbt doesn't load `.env` itself. The profile reads the variables that `uv run --env-file .env` sets:
+dbt runs from the repo root, against the host-published warehouse Postgres. dbt is a project dependency, so `uv run` installs it into `.venv`. dbt (1.12+) loads `.env` itself, so dbt commands need no `--env-file`. It uses the nearest `.env` at or above the current directory, and variables already set in the shell win. `.env` sets:
+- `DBT_PROJECT_DIR=dbt/nyc_taxi`: the dbt project, so commands need no `--project-dir`.
+- `DBT_PROFILES_DIR=dbt/nyc_taxi`: the committed `dbt/nyc_taxi/profiles.yml`, which reads `POSTGRES_*`. dbt ignores `~/.dbt/profiles.yml`.
+- `DBT_SEND_ANONYMOUS_USAGE_STATS=False`: dbt sends no usage stats.
+
+Both paths are relative, so run dbt from the repo root.
 
 ```bash
-mkdir -p ~/.dbt && cp dbt/nyc_taxi/profiles.yml.example ~/.dbt/profiles.yml   # once per machine
-uv run --env-file .env dbt deps --project-dir dbt/nyc_taxi       # once per checkout: dbt_utils
-uv run --env-file .env dbt seed --project-dir dbt/nyc_taxi       # zone lookup, CRZ zones, payment types, vendors, rate codes, holidays
-uv run --env-file .env dbt run --project-dir dbt/nyc_taxi        # all models
-uv run --env-file .env dbt run --select stg_trips --project-dir dbt/nyc_taxi   # single model
-uv run --env-file .env dbt test --project-dir dbt/nyc_taxi
-uv run --env-file .env dbt snapshot --project-dir dbt/nyc_taxi   # zone lookup audit trail (nothing joins to it)
-uv run --env-file .env dbt run --select fact_trips --vars '{fact_rebuild_from: "YYYY-MM"}' --project-dir dbt/nyc_taxi   # force-rebuild months >= YYYY-MM
-uv run python scripts/generate_us_holidays.py                    # regenerate the holiday seed after widening dim_date
+uv run dbt deps        # once per checkout: dbt_utils
+uv run dbt seed        # zone lookup, CRZ zones, payment types, vendors, rate codes, holidays
+uv run dbt run         # all models
+uv run dbt run --select stg_trips   # single model
+uv run dbt test
+uv run dbt snapshot    # zone lookup audit trail (nothing joins to it)
+uv run dbt run --select fact_trips --vars '{fact_rebuild_from: "YYYY-MM"}'   # force-rebuild months >= YYYY-MM
+uv run python scripts/generate_us_holidays.py   # regenerate the holiday seed after widening dim_date
 ```
 
 Build order doesn't matter for `dim_zones`, because dbt builds it from events, not from the snapshot. You must rebuild `fact_trips` when `seeds/congestion_relief_zone.csv` changes or when TLC republishes a month. Follow the runbook in `README.md`.
 
-Required env vars live in `.env`, which is not in git. `.env.example` describes each one. The variables: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `S3_BUCKET_VAR`.
+Required env vars live in `.env`, which is not in git. `.env.example` lists each one. The variables: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DBT_PROJECT_DIR`, `DBT_PROFILES_DIR`, `DBT_SEND_ANONYMOUS_USAGE_STATS`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `S3_BUCKET_VAR`.
 
 ## Architecture
 
