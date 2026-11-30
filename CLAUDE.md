@@ -24,7 +24,7 @@ A file can exist before anyone writes its logic. Read a file's contents before y
 
 ## Commands
 
-Package management is `uv` (see `uv.lock`, `pyproject.toml`, `requires-python = ">=3.12"`).
+Package management is `uv` (see `uv.lock`, `pyproject.toml`, `requires-python = ">=3.14"`).
 
 ```bash
 uv sync                                    # install deps
@@ -144,4 +144,4 @@ The stable trip identity is `(source_month, source_row_number)`: the row's posit
 
 ## Environment split to keep in mind
 
-Host and container both run Python 3.14. `.python-version` pins the host `uv` venv (pytest, dbt, ad-hoc `ingestion/` runs), and the Airflow worker image is `python3.14` (see `Dockerfile`). Change them together. `requires-python = ">=3.12"` in `pyproject.toml` is only a floor. Don't narrow it.
+Host and container both run Python 3.14. `.python-version` pins the host `uv` venv (pytest, dbt, ad-hoc `ingestion/` runs), the Airflow worker image is `python3.14` (see `Dockerfile`), and `requires-python = ">=3.14"` in `pyproject.toml` sets the same floor. Change all three together.
