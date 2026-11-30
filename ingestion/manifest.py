@@ -25,12 +25,12 @@ _UPSERT = text("""
 
 
 def mark_loaded(
-        source_month: str,
-        row_count: int,
-        s3_key: str,
-        *,
-        conn,
-        taxi_type: str = "yellow",
+    source_month: str,
+    row_count: int,
+    s3_key: str,
+    *,
+    conn,
+    taxi_type: str = "yellow",
 ) -> None:
     """Upsert (taxi_type, source_month) into control.manifest. Does not commit.
 

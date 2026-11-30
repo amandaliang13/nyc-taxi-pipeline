@@ -9,12 +9,12 @@ from ingestion.tlc import s3_raw_key, tlc_source_url
 
 
 def stream_tlc_to_s3(
-        year: str,
-        month: str,
-        bucket: str,
-        *,
-        taxi_type: str = "yellow",
-        s3_client=None,
+    year: str,
+    month: str,
+    bucket: str,
+    *,
+    taxi_type: str = "yellow",
+    s3_client=None,
 ) -> str:
     """Stream one month TLC Parquet file straight to S3 raw zone; return the S3 key."""
 
@@ -29,11 +29,7 @@ def stream_tlc_to_s3(
     return s3_key
 
 
-def stream_tlc_to_local(
-        year: str,
-        month: str,
-        taxi_type: str = "yellow"
-) -> Path:
+def stream_tlc_to_local(year: str, month: str, taxi_type: str = "yellow") -> Path:
     """Download the TLCParquet for a given month to the local data dir; return the local path."""
 
     url = tlc_source_url(year=year, month=month, taxi_type=taxi_type)
@@ -41,7 +37,10 @@ def stream_tlc_to_local(
     PROJECT_ROOT = Path(__file__).resolve().parents[1]
     dest_dir = PROJECT_ROOT / "data"
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = dest_dir / s3_raw_key(year=year, month=month, taxi_type=taxi_type).split("/")[-1]
+    dest_path = (
+        dest_dir
+        / s3_raw_key(year=year, month=month, taxi_type=taxi_type).split("/")[-1]
+    )
 
     with requests.get(url, stream=True, timeout=60) as resp:
         resp.raise_for_status()
