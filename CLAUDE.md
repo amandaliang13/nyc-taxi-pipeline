@@ -33,13 +33,14 @@ uv run pytest tests/test_idempotency.py    # run one test file
 uv run pytest tests/test_idempotency.py::test_name -v   # run a single test
 uv run pytest --cov                        # with coverage (pytest-cov installed)
 uv run pytest -rs                          # show skip reasons
+uv run pytest -rs --fail-on-skip           # any skip fails the run (what CI runs)
 uv run pytest -m dbt                       # only the dbt tests (need `uv run dbt deps` first)
 uv run pytest -m "not dbt"                 # everything except the dbt tests (no dbt deps needed)
 uv run ruff check .                        # lint
 uv run ruff format .                       # format
 ```
 
-`tests/test_idempotency.py` and `tests/test_fact_trips_idempotency.py` need the warehouse Postgres to run (`docker compose up -d warehouse-db`). The tests create and drop a throwaway `nyc_taxi_test_*` database, so they never touch the real warehouse. `moto` mocks S3. If Postgres isn't reachable, the tests **skip** instead of failing. The `fact_trips` tests (whole file marked `dbt`) also skip when `dbt/nyc_taxi/dbt_packages/` is missing (run `uv run dbt deps`). Check the `-rs` output before you trust a green run. They run dbt in-process through the committed profile's `test` target. Its `dbname` comes from `DBT_TEST_DBNAME`, which the `run_dbt` fixture sets and which has no default, so dbt can't fall back to the real warehouse. Never put `DBT_TEST_DBNAME` in `.env`.
+`tests/test_idempotency.py` and `tests/test_fact_trips_idempotency.py` need the warehouse Postgres to run (`docker compose up -d warehouse-db`). The tests create and drop a throwaway `nyc_taxi_test_*` database, so they never touch the real warehouse. `moto` mocks S3. If Postgres isn't reachable, the tests **skip** instead of failing. The `fact_trips` tests (whole file marked `dbt`) also skip when `dbt/nyc_taxi/dbt_packages/` is missing (run `uv run dbt deps`). Check the `-rs` output before you trust a green run. CI runs with `--fail-on-skip`, so a skip fails CI. They run dbt in-process through the committed profile's `test` target. Its `dbname` comes from `DBT_TEST_DBNAME`, which the `run_dbt` fixture sets and which has no default, so dbt can't fall back to the real warehouse. Never put `DBT_TEST_DBNAME` in `.env`.
 
 Local stack (Airflow 3.x + two Postgres instances + Redis, via `compose.yaml`):
 

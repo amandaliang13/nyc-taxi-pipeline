@@ -59,6 +59,39 @@ _MONEY_COLUMNS = {
 }
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--fail-on-skip",
+        action="store_true",
+        help="exit non-zero if any test skipped (CI runs with it)",
+    )
+
+
+def _skipped(config) -> int:
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    return len(reporter.stats.get("skipped", [])) if reporter else 0
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """With --fail-on-skip, a passing run that skipped tests fails.
+
+    Missing Postgres or dbt_packages/ makes tests skip, not fail.
+    """
+    if (
+        session.config.getoption("--fail-on-skip")
+        and exitstatus == pytest.ExitCode.OK
+        and _skipped(session.config)
+    ):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if config.getoption("--fail-on-skip") and (n := _skipped(config)):
+        terminalreporter.write_sep(
+            "=", f"--fail-on-skip: {n} test(s) skipped", red=True
+        )
+
+
 def _pg_url(database: str) -> URL:
     return URL.create(
         "postgresql+psycopg",
