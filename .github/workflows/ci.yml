@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - &setup-uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      # Python 3.14 comes from .python-version; uv downloads it.
+      - run: uv sync --locked
+
+      - run: uv run ruff check --output-format=github .
+
+      - run: uv run ruff format --check .
+
+  # pytest also runs dbt: the `dbt`-marked tests seed, build and test the
+  # project in a throwaway database.
+  test:
+    runs-on: ubuntu-latest
+    services:
+      warehouse-db:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: changeme
+          POSTGRES_DB: nyc_taxi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nyc_taxi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: nyc_taxi
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: changeme
+      DBT_PROJECT_DIR: dbt/nyc_taxi
+      DBT_PROFILES_DIR: dbt/nyc_taxi
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "False"
+    steps:
+      - *checkout
+
+      - *setup-uv
+
+      - run: uv sync --locked
+
+      - run: uv run dbt deps
+
+      # No Postgres or no dbt_packages/ makes tests skip; fail instead.
+      - run: uv run pytest -rs --fail-on-skip

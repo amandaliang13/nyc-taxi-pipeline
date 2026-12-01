@@ -41,7 +41,9 @@ TAXI_TYPE = "yellow"
 MONTH_OFFSET = 6  # scheduled runs target (data_interval_start - 6 months)
 
 AWS_CONN_ID = "AWS_DEFAULT"  # AIRFLOW_CONN_AWS_DEFAULT in compose.yaml
-WAREHOUSE_CONN_ID = "WAREHOUSE_POSTGRES"  # AIRFLOW_CONN_WAREHOUSE_POSTGRES in compose.yaml
+WAREHOUSE_CONN_ID = (
+    "WAREHOUSE_POSTGRES"  # AIRFLOW_CONN_WAREHOUSE_POSTGRES in compose.yaml
+)
 
 # yyyyMM, month 01-12
 MONTH_PARAM_PATTERN = r"^\d{4}(0[1-9]|1[0-2])$"
@@ -103,7 +105,9 @@ def taxi_monthly_ingest():
 
         from ingestion.tlc import tlc_file_available
 
-        is_available = tlc_file_available(month["year"], month["month"], taxi_type=TAXI_TYPE)
+        is_available = tlc_file_available(
+            month["year"], month["month"], taxi_type=TAXI_TYPE
+        )
         if not is_available:
             raise RuntimeError("TLC file not available yet")
         logging.getLogger(__name__).info(
@@ -128,7 +132,6 @@ def taxi_monthly_ingest():
         )
         return s3_key
 
-
     @task(outlets=[RAW_TRIPS_LOADED])
     def load_raw_postgres(month: dict[str, str], s3_key: str) -> dict[str, object]:
         """Load one month into raw.trips, then record it in the manifest.
@@ -151,7 +154,9 @@ def taxi_monthly_ingest():
         from ingestion.load_raw import load_month
         from ingestion.manifest import mark_loaded
 
-        engine = PostgresHook(postgres_conn_id=WAREHOUSE_CONN_ID).get_sqlalchemy_engine()
+        engine = PostgresHook(
+            postgres_conn_id=WAREHOUSE_CONN_ID
+        ).get_sqlalchemy_engine()
 
         with engine.begin() as conn:
             row_count = load_month(

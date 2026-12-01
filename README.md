@@ -33,7 +33,7 @@ uv run dbt deps                # once per checkout, before the dbt tests
 uv run pytest -m dbt           # fact_trips tests (run dbt in-process)
 ```
 
-The tests use a throwaway Postgres database and mocked S3. If Postgres isn't reachable, they skip instead of failing. The `dbt` tests also skip until you run `uv run dbt deps`. Check the `-rs` output.
+The tests use a throwaway Postgres database and mocked S3. If Postgres isn't reachable, they skip instead of failing. The `dbt` tests also skip until you run `uv run dbt deps`. Check the `-rs` output, or add `--fail-on-skip` to make any skip fail the run, as CI does.
 
 ## Runbook
 

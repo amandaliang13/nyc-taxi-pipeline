@@ -44,13 +44,17 @@ _INT_COLUMNS = (
 _BATCH_ROWS = 500_000
 
 
-def _normalize_batch(batch: pa.RecordBatch, source_month: str, start_row: int) -> pa.Table:
+def _normalize_batch(
+    batch: pa.RecordBatch, source_month: str, start_row: int
+) -> pa.Table:
     """snake_case names, cast integer columns, append source_month and source_row_number.
 
     start_row is the 1-based file position of the batch's first row.
     """
     table = pa.Table.from_batches([batch])
-    table = table.rename_columns([_COLUMN_RENAMES.get(c, c.lower()) for c in table.column_names])
+    table = table.rename_columns(
+        [_COLUMN_RENAMES.get(c, c.lower()) for c in table.column_names]
+    )
     for name in _INT_COLUMNS:
         if name in table.column_names:
             idx = table.column_names.index(name)
@@ -65,14 +69,14 @@ def _normalize_batch(batch: pa.RecordBatch, source_month: str, start_row: int) -
 
 
 def load_month(
-        s3_key: str,
-        source_month: str,
-        conn,
-        *,
-        bucket: str,
-        schema: str = "raw",
-        table: str = "trips",
-        s3_client=None,
+    s3_key: str,
+    source_month: str,
+    conn,
+    *,
+    bucket: str,
+    schema: str = "raw",
+    table: str = "trips",
+    s3_client=None,
 ) -> int:
     """Load one month of raw TLC Parquet from S3 into ``raw.trips``; return the row count.
 

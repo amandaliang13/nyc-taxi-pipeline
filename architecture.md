@@ -124,7 +124,7 @@ Files:
 - Both Postgres services (Airflow metadata DB, taxi warehouse) on `postgres:18`.
 Two version notes worth tracking rather than assuming:
  
-- **Host and container both on Python 3.14 (decided 2026-10-30).** `.python-version` pins the host `uv` venv (pytest, dbt, ad-hoc ingestion) to 3.14, which matches the worker image. So a host test run uses the same interpreter as the DAGs. `requires-python = ">=3.12"` stays as a looser floor.
+- **Host and container both on Python 3.14 (decided 2026-10-30).** `.python-version` pins the host `uv` venv (pytest, dbt, ad-hoc ingestion) to 3.14, which matches the worker image. So a host test run uses the same interpreter as the DAGs. `requires-python = ">=3.14"` sets the same floor.
 - **Python 3.14 and wheel availability.** Python 3.14 is recent enough that wheel availability for providers and libraries should be verified, not assumed. The constraints file pinned a working set here, so the build is fine today. But a later `uv add` of something unrelated could still hit a package with no 3.14 wheel.
 ### S3 key convention
  
